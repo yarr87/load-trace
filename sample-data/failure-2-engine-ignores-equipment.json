@@ -1,0 +1,36 @@
+{
+  "name": "Failure 2: engine ignores equipment",
+  "description": "TMS load TL-88415 (San Antonio → Laredo) needs a reefer. All the data is correct, but the engine ignores equipment and picks the nearest truck, Dee, a dry van. Eli is the only reefer, 29 miles away.",
+  "tryThis": "On L3 (San Antonio → Laredo), choose Change ▾ → T5 · Eli, then press Re-run in the investigation.",
+  "expect": [
+    "Process: all 19 accepted, nothing quarantined.",
+    "Plan: L3 goes to Dee (dry van) even though it needs a reefer. No stale trucks.",
+    "Change L3 to Eli: the investigation says the inputs were right, so question the engine.",
+    "Re-run on the snapshot gives Dee again: the engine reproduces its answer, so the problem is its logic."
+  ],
+  "customer": "acme-freight",
+  "records": [
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-401", "eldDevice": "ELD-9001", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-11", "name": "Ana", "truckRef": "TR-401" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-402", "eldDevice": "ELD-9002", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-12", "name": "Ben", "truckRef": "TR-402" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-403", "eldDevice": "ELD-9003", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-13", "name": "Cruz", "truckRef": "TR-403" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-404", "eldDevice": "ELD-9004", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-14", "name": "Dee", "truckRef": "TR-404" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-405", "eldDevice": "ELD-9005", "equipment": "reefer" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-15", "name": "Eli", "truckRef": "TR-405" } },
+
+    { "source": "edi", "kind": "tender", "eventTime": "now-350m", "payload": { "ediType": "204", "tenderId": "5521-A", "origin": { "city": "Dallas", "lat": 32.78, "lon": -96.80 }, "dest": { "city": "Oklahoma City" }, "pickupAt": "now+180m", "equipment": "dry van" } },
+    { "source": "tms", "kind": "load", "eventTime": "now-300m", "payload": { "loadRef": "TL-88419", "origin": { "city": "Austin", "lat": 30.27, "lon": -97.74 }, "dest": { "city": "El Paso" }, "pickupAt": "now+1200m", "equipment": "dry van" } },
+    { "source": "tms", "kind": "load", "eventTime": "now-330m", "payload": { "loadRef": "TL-88415", "origin": { "city": "San Antonio", "lat": 29.42, "lon": -98.49 }, "dest": { "city": "Laredo" }, "pickupAt": "now+300m", "equipment": "reefer" } },
+
+    { "source": "eld", "kind": "ping", "eventTime": "now-240m", "payload": { "deviceId": "ELD-9002", "lat": 31.55, "lon": -97.15, "speedMph": 61, "at": "now-240m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-12m", "payload": { "deviceId": "ELD-9001", "lat": 32.91, "lon": -96.64, "speedMph": 45, "at": "now-12m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-10m", "payload": { "deviceId": "ELD-9002", "lat": 32.78, "lon": -96.80, "speedMph": 45, "at": "now-10m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-8m", "payload": { "deviceId": "ELD-9003", "lat": 30.30, "lon": -97.70, "speedMph": 45, "at": "now-8m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-6m", "payload": { "deviceId": "ELD-9004", "lat": 29.45, "lon": -98.45, "speedMph": 45, "at": "now-6m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-11m", "payload": { "deviceId": "ELD-9005", "lat": 29.70, "lon": -98.12, "speedMph": 45, "at": "now-11m" } }
+  ],
+  "tmsChangesBeforeReadBack": []
+}

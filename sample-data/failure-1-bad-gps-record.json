@@ -1,0 +1,35 @@
+{
+  "name": "Failure 1: bad GPS record",
+  "description": "Ben's (TR-402) latest GPS ping says 950 mph, so it's quarantined and Ben keeps his position from 4 hours ago in Waco. Ben is really in Dallas.",
+  "tryThis": "On L1 (Dallas → Oklahoma City), choose Change ▾ → T2 · Ben.",
+  "expect": [
+    "Process: 18 accepted, 1 quarantined (Ben's ping, 950 mph).",
+    "Plan: L1 goes to Ana, not Ben, because Ben looks 4h old and 87 miles away. 1 stale truck.",
+    "Change L1 to Ben: the investigation says input problem, and points to the quarantined ELD record."
+  ],
+  "customer": "acme-freight",
+  "records": [
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-401", "eldDevice": "ELD-9001", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-11", "name": "Ana", "truckRef": "TR-401" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-402", "eldDevice": "ELD-9002", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-12", "name": "Ben", "truckRef": "TR-402" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-403", "eldDevice": "ELD-9003", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-13", "name": "Cruz", "truckRef": "TR-403" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-404", "eldDevice": "ELD-9004", "equipment": "dry van" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-14", "name": "Dee", "truckRef": "TR-404" } },
+    { "source": "tms", "kind": "truck", "eventTime": "now-400m", "payload": { "truckRef": "TR-405", "eldDevice": "ELD-9005", "equipment": "reefer" } },
+    { "source": "tms", "kind": "driver", "eventTime": "now-400m", "payload": { "driverRef": "DR-15", "name": "Eli", "truckRef": "TR-405" } },
+
+    { "source": "edi", "kind": "tender", "eventTime": "now-350m", "payload": { "ediType": "204", "tenderId": "5521-A", "origin": { "city": "Dallas", "lat": 32.78, "lon": -96.80 }, "dest": { "city": "Oklahoma City" }, "pickupAt": "now+180m", "equipment": "dry van" } },
+    { "source": "tms", "kind": "load", "eventTime": "now-300m", "payload": { "loadRef": "TL-88419", "origin": { "city": "Austin", "lat": 30.27, "lon": -97.74 }, "dest": { "city": "El Paso" }, "pickupAt": "now+1200m", "equipment": "dry van" } },
+    { "source": "tms", "kind": "load", "eventTime": "now-330m", "payload": { "loadRef": "TL-88415", "origin": { "city": "San Antonio", "lat": 29.42, "lon": -98.49 }, "dest": { "city": "Laredo" }, "pickupAt": "now+300m", "equipment": "dry van" } },
+
+    { "source": "eld", "kind": "ping", "eventTime": "now-240m", "payload": { "deviceId": "ELD-9002", "lat": 31.55, "lon": -97.15, "speedMph": 61, "at": "now-240m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-12m", "payload": { "deviceId": "ELD-9001", "lat": 32.91, "lon": -96.64, "speedMph": 45, "at": "now-12m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-10m", "payload": { "deviceId": "ELD-9002", "lat": 32.78, "lon": -96.80, "speedMph": 950, "at": "now-10m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-8m", "payload": { "deviceId": "ELD-9003", "lat": 30.30, "lon": -97.70, "speedMph": 45, "at": "now-8m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-6m", "payload": { "deviceId": "ELD-9004", "lat": 29.45, "lon": -98.45, "speedMph": 45, "at": "now-6m" } },
+    { "source": "eld", "kind": "ping", "eventTime": "now-11m", "payload": { "deviceId": "ELD-9005", "lat": 29.70, "lon": -98.12, "speedMph": 45, "at": "now-11m" } }
+  ],
+  "tmsChangesBeforeReadBack": []
+}
