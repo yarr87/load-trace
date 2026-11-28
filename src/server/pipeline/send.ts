@@ -5,59 +5,66 @@
 import * as db from '../infra/db'
 import * as connectors from './connectors'
 import * as normalize from './normalize'
-import { addTruckProblems, type Health } from './run'
+import { addTruckProblems, type Health } from './plan'
 import { addTrace, truckLabel } from './trace'
 import { readDataset } from '../datasets'
+import { latestRun, loadInRun } from '../lookups'
+import { fmtAge } from '../../shared/time'
 
 export type Action = 'accepted' | 'changed' | 'rejected'
 
 export function decide(loadId: string, action: Action, pickTruckId?: string) {
-  const run = db.one('SELECT * FROM runs ORDER BY created_at DESC LIMIT 1')
+  const run = latestRun()
   if (!run || run.status !== 'ok') throw new Error('No plan to decide on')
-  if (db.one('SELECT 1 FROM decisions WHERE run_id = ? AND load_id = ?', run.id, loadId)) {
-    throw new Error(`${loadId} already decided`)
-  }
-  const rec = db.one('SELECT * FROM recommendations WHERE run_id = ? AND load_id = ?', run.id, loadId)
-  const pick = action === 'accepted' ? rec?.truck_id : action === 'changed' ? pickTruckId : null
+  const { rec, dec } = loadInRun(run.id, loadId)
+  if (!rec) throw new Error(`No load ${loadId} in this plan`)
+  if (dec) throw new Error(`${loadId} already decided`)
+
+  const pick = action === 'accepted' ? rec.truck_id : action === 'changed' ? pickTruckId : null
   if (action !== 'rejected' && !pick) throw new Error('No truck to send')
-  if (action === 'changed' && pick === rec?.truck_id) {
+  if (pick && !db.one('SELECT 1 FROM trucks WHERE id = ?', pick)) throw new Error(`No truck ${pick}`)
+  if (action === 'changed' && pick === rec.truck_id) {
     throw new Error(`${truckLabel(pick)} is already the recommendation. Use Accept.`)
   }
   const taken = pick && db.one('SELECT load_id FROM decisions WHERE run_id = ? AND pick_truck_id = ?', run.id, pick)
   if (taken) throw new Error(`${truckLabel(pick)} is already sent on ${taken.load_id}`)
 
-  db.run('INSERT INTO decisions (run_id, load_id, action, pick_truck_id, decided_at) VALUES (?, ?, ?, ?, ?)',
-    run.id, loadId, action, pick ?? null, new Date().toISOString())
+  // The decision and its send-back are saved together: all or nothing.
+  db.transaction(() => {
+    db.run('INSERT INTO decisions (run_id, load_id, action, pick_truck_id, decided_at) VALUES (?, ?, ?, ?, ?)',
+      run.id, loadId, action, pick ?? null, new Date().toISOString())
 
-  let detail =
-    action === 'accepted' ? `Accepted ${truckLabel(pick)}`
-    : action === 'changed' ? `Changed to ${truckLabel(pick)} (engine picked ${truckLabel(rec?.truck_id)})`
-    : `Rejected ${truckLabel(rec?.truck_id)}`
+    let detail =
+      action === 'accepted' ? `Accepted ${truckLabel(pick)}`
+      : action === 'changed' ? `Changed to ${truckLabel(pick)} (engine picked ${truckLabel(rec.truck_id)})`
+      : `Rejected ${truckLabel(rec.truck_id)}`
 
-  // Was the planner's pick stale in the snapshot the engine saw?
-  const health: Health = JSON.parse(run.health_json)
-  const stale = pick ? addTruckProblems(loadId, pick, health) : false
-  if (stale) {
-    const age = health.staleTrucks.find((t) => t.truckId === pick)!.ageMin
-    detail += `. ${pick}'s position was ${age === null ? 'missing' : `${Math.floor(age / 60)}h ${age % 60}m old`} in the snapshot`
-  }
-  addTrace(loadId, 'decided', stale ? 'warn' : 'ok', detail, `row:decisions/${loadId}`)
+    // Was the planner's pick stale in the snapshot the engine saw?
+    const health: Health = JSON.parse(run.health_json)
+    const stale = pick ? addTruckProblems(loadId, pick, health) : false
+    if (stale) {
+      const age = health.staleTrucks.find((t) => t.truckId === pick)!.ageMin
+      detail += `. ${pick}'s position was ${fmtAge(age)} old in the snapshot`
+    }
+    addTrace(loadId, 'decided', stale ? 'warn' : 'ok', detail, `row:decisions/${loadId}`)
 
-  if (pick) sendToTms(run.id, loadId, pick)
+    if (pick) sendToTms(run.id, loadId, pick)
+  })
 }
 
 function sendToTms(runId: string, loadId: string, truckId: string) {
   const load = db.one('SELECT * FROM loads WHERE id = ?', loadId)!
   const truck = db.one('SELECT * FROM trucks WHERE id = ?', truckId)!
-  connectors.writeAssignmentToTms(load.tms_load_id ?? load.edi_tender_id, truck.tms_truck_id)
   db.run('INSERT INTO sends (run_id, load_id, truck_id, sent_at, result) VALUES (?, ?, ?, ?, ?)',
     runId, loadId, truckId, new Date().toISOString(), 'sent')
   addTrace(loadId, 'sent', 'ok', `Wrote ${truckLabel(truckId)} to the TMS`, `row:sends/${loadId}`)
+  // Last, so that if writing to the TMS fails, the database changes above are rolled back.
+  connectors.writeAssignmentToTms(load.tms_load_id ?? load.edi_tender_id, truck.tms_truck_id)
 }
 
 // "Read back from TMS": the next read of the TMS decides confirmed / overridden / waiting.
 export function readBackFromTms() {
-  const run = db.one('SELECT * FROM runs ORDER BY created_at DESC LIMIT 1')
+  const run = latestRun()
   if (!run) return
   const dataset = readDataset(run.dataset)
   connectors.applyTmsChanges(dataset.tmsChangesBeforeReadBack) // a dispatcher's edit, if the data set has one

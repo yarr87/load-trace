@@ -16,10 +16,6 @@ export function drain(handler: (rawKey: string) => void) {
   }
 }
 
-export function size() {
-  return messages().length
-}
-
 export function reset() {
   messages().length = 0
 }

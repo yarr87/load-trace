@@ -9,15 +9,14 @@
 import * as db from './infra/db'
 import * as rawStore from './infra/rawStore'
 import * as engine from './pipeline/engine'
-import { STALE_AFTER_MIN, type Health } from './pipeline/run'
+import { STALE_AFTER_MIN, type Health } from './pipeline/plan'
 import { addTrace, truckLabel } from './pipeline/trace'
+import { latestRun, loadInRun } from './lookups'
+import { fmtAge, minutesBetween } from '../shared/time'
 import type { Fact, InputCheck, Investigation, RerunResult } from '../shared/types'
 
-const latestRun = () => db.one('SELECT * FROM runs ORDER BY created_at DESC LIMIT 1')
-const ageMin = (from: string | null, to: string) => (from ? Math.round((Date.parse(to) - Date.parse(from)) / 60_000) : null)
-const fmtAge = (m: number | null) => (m === null ? 'missing' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`)
+const age = (from: string | null, to: string) => (from ? minutesBetween(from, to) : null)
 const sourceName = (link: string) => link.replace('raw:', '').split('/')[0].toUpperCase()
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 export function investigate(loadId: string): Investigation {
   const load = db.one('SELECT * FROM loads WHERE id = ?', loadId)
@@ -36,9 +35,7 @@ export function investigate(loadId: string): Investigation {
   }
 
   const snap = rawStore.getSnapshot(run.id)
-  const rec = db.one('SELECT * FROM recommendations WHERE run_id = ? AND load_id = ?', run.id, loadId)
-  const dec = db.one('SELECT * FROM decisions WHERE run_id = ? AND load_id = ?', run.id, loadId)
-  const send = db.one('SELECT * FROM sends WHERE run_id = ? AND load_id = ?', run.id, loadId)
+  const { rec, dec, send } = loadInRun(run.id, loadId)
   const health: Health = JSON.parse(run.health_json)
 
   // 2. The data the engine saw, and where it came from.
@@ -70,21 +67,16 @@ export function investigate(loadId: string): Investigation {
   const usedInputs = inputs.filter((i) => i.role !== 'Also stale at plan time')
   const bad = usedInputs.filter((i) => !i.ok)
   const otherStale = inputs.filter((i) => i.role === 'Also stale at plan time')
-  const lateFact = (i: InputCheck) => i.facts.find((f) => f.stale && f.now?.late)
-  const firstLink = (i: InputCheck) => i.notUsed[0]?.link ?? lateFact(i)?.now?.link ?? i.facts.find((f) => f.stale)?.link ?? null
+  const firstLink = (i: InputCheck) => i.notUsed[0]?.link ?? i.facts.find((f) => f.stale)?.link ?? null
   let verdict: Investigation['verdict']
 
   if (bad.length > 0) {
     // Input wrong: point to the connector and the raw record.
     const startAt = firstLink(bad[0])
-    const late = bad.some(lateFact)
-    let where = ''
-    if (startAt && late) where = ` Start at the ${sourceName(startAt)} connector, which delivered this record late.`
-    if (startAt && !late) where = ` Start at the ${sourceName(startAt)} connector and this raw record.`
     verdict = {
       kind: 'input',
-      title: late ? 'Input problem: data arrived late' : 'Input problem',
-      text: bad.map(problemText).join(' ') + where,
+      title: 'Input problem',
+      text: bad.map(problemText).join(' ') + (startAt ? ` Start at the ${sourceName(startAt)} connector and this raw record.` : ''),
       startAt,
     }
   } else if (send?.result === 'overridden') {
@@ -96,15 +88,14 @@ export function investigate(loadId: string): Investigation {
       startAt: `raw:${load.tms_raw_key}`,
     }
   } else if (dec && dec.action !== 'accepted') {
-    verdict = {
-      kind: 'engine',
-      title: 'Inputs were right: question the engine',
-      text: `The data the engine used for this load was fresh. Re-run ${run.model_version} on snapshot ${run.id} to see if it gives the same answer.` +
-        (otherStale.length
-          ? ` But ${otherStale.map((i) => i.subject).join(', ')} had bad data at plan time, so the engine may have passed over ${otherStale.length > 1 ? 'them' : 'it'}. If the planner wanted ${otherStale.length > 1 ? 'one of those trucks' : 'that truck'}, it's an input problem: see below.`
-          : ''),
-      startAt: otherStale[0] ? firstLink(otherStale[0]) : null,
+    // Input right: the question is the engine. Re-run it on the saved snapshot.
+    let text = `The data the engine used for this load was fresh. Re-run ${run.model_version} on snapshot ${run.id} to see if it gives the same answer.`
+    if (otherStale.length > 0) {
+      const names = otherStale.map((i) => i.subject).join(', ')
+      text += ` But ${names} had bad data at plan time, so the engine may have passed over ${otherStale.length > 1 ? 'them' : 'it'}.` +
+        ` If the planner wanted ${otherStale.length > 1 ? 'one of those trucks' : 'that truck'}, it's an input problem: see below.`
     }
+    verdict = { kind: 'engine', title: 'Inputs were right: question the engine', text, startAt: otherStale[0] ? firstLink(otherStale[0]) : null }
   } else {
     verdict = {
       kind: 'none',
@@ -123,9 +114,6 @@ function problemText(i: InputCheck): string {
     if (!f.stale) continue
     const label = f.label.replace(/ \(.*\)$/, '').toLowerCase() // "Position (ELD)" -> "position"
     parts.push(f.ageMin === null ? `${label} was missing in the snapshot` : `${label} was ${fmtAge(f.ageMin)} old in the snapshot`)
-    if (f.now?.late) {
-      parts.push(`a newer ${label} happened at ${clock(f.now.late.happenedAt)}, before the plan, but only arrived at ${clock(f.now.late.receivedAt)} (${f.now.late.lagMin} min late), after the plan was made`)
-    }
   }
   for (const n of i.notUsed) parts.push(`a newer ${n.what} was quarantined (${n.reason}), so the engine never saw it`)
   return `${i.role} ${i.subject}: ${parts.join('; ')}.`
@@ -138,13 +126,13 @@ function loadInput(snap: any, run: any, current: any): InputCheck {
     ? {
         label: 'Load details',
         value: `${what(s)} · needs ${s.equipment ?? 'any equipment'} · pickup ${new Date(s.pickup_at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`,
-        link: `raw:${s.raw_key}`, ageMin: ageMin(s.data_at, run.created_at), stale: false,
+        link: `raw:${s.raw_key}`, ageMin: age(s.data_at, run.created_at), stale: false,
         now: current.raw_key !== s.raw_key
-          ? { value: what(current), link: `raw:${current.raw_key}`, ageMin: ageMin(current.data_at, new Date().toISOString()), late: lateness(current.raw_key, run.created_at) }
+          ? { value: what(current), link: `raw:${current.raw_key}`, ageMin: age(current.data_at, new Date().toISOString()) }
           : null,
       }
     : { label: 'Load details', value: 'not in the snapshot', link: null, ageMin: null, stale: true, now: null }
-  const notUsed = quarantinedBefore('load_id', current.id, run.created_at)
+  const notUsed = newerQuarantined('load_id', current.id, s?.data_at ?? null, run.created_at)
   return { role: 'Load', subject: `${current.id} · ${current.origin_city} → ${current.dest_city}`, facts: [fact], notUsed, ok: !fact.stale && notUsed.length === 0 }
 }
 
@@ -155,20 +143,15 @@ function truckInput(role: string, truckId: string, snap: any, run: any, load: an
   const where = (t: any) => t.lat == null ? 'no position'
     : `${t.lat.toFixed(2)}, ${t.lon.toFixed(2)} · ${Math.round(engine.milesBetween(load.origin_lat, load.origin_lon, t.lat, t.lon))} mi from origin`
 
-  const age = ageMin(s?.position_at ?? null, run.created_at)
+  const positionAge = age(s?.position_at ?? null, run.created_at)
   const position: Fact = {
     label: 'Position (ELD)',
     value: s ? where(s) : 'not in the snapshot',
     link: s?.position_raw_key ? `raw:${s.position_raw_key}` : null,
-    ageMin: age,
-    stale: age === null || age > STALE_AFTER_MIN,
+    ageMin: positionAge,
+    stale: positionAge === null || positionAge > STALE_AFTER_MIN,
     now: current && current.position_raw_key !== s?.position_raw_key
-      ? {
-          value: where(current),
-          link: current.position_raw_key ? `raw:${current.position_raw_key}` : null,
-          ageMin: ageMin(current.position_at, new Date().toISOString()),
-          late: lateness(current.position_raw_key, run.created_at),
-        }
+      ? { value: where(current), link: current.position_raw_key ? `raw:${current.position_raw_key}` : null, ageMin: age(current.position_at, new Date().toISOString()) }
       : null,
   }
   const truckRecord: Fact = {
@@ -184,20 +167,24 @@ function truckInput(role: string, truckId: string, snap: any, run: any, load: an
     ageMin: null, stale: !d, now: null,
   }
   const facts = [position, truckRecord, driverRecord]
-  const notUsed = quarantinedBefore('truck_id', truckId, run.created_at)
+  const notUsed = newerQuarantined('truck_id', truckId, s?.position_at ?? null, run.created_at)
   return { role, subject: truckLabel(truckId), facts, notUsed, ok: facts.every((f) => !f.stale) && notUsed.length === 0 }
 }
 
-// Records for this item that were quarantined before the plan was made.
-function quarantinedBefore(column: 'truck_id' | 'load_id', id: string, runAt: string) {
-  return db.all(`SELECT * FROM quarantine WHERE ${column} = ? AND created_at <= ?`, id, runAt).map((q) => {
+// Records for this item that were quarantined before the plan was made AND are newer than
+// the data the snapshot had, so the engine missed them. An older bad record doesn't matter.
+function newerQuarantined(column: 'truck_id' | 'load_id', id: string, snapshotTime: string | null, runAt: string) {
+  return db.all(`SELECT * FROM quarantine WHERE ${column} = ? AND created_at <= ?`, id, runAt).flatMap((q) => {
     const env = safeRaw(q.raw_key)
-    return {
+    const happened = env?.payload?.at ?? env?.eventTime ?? null // for a ping, when the position was taken
+    const newer = !snapshotTime || !happened || isNaN(Date.parse(happened)) || Date.parse(happened) > Date.parse(snapshotTime)
+    if (!newer) return []
+    return [{
       what: env ? `${env.source.toUpperCase()} ${env.kind}` : 'record',
       reason: q.reason,
       link: `raw:${q.raw_key}`,
-      ageMin: env ? ageMin(env.eventTime, runAt) : null,
-    }
+      ageMin: env ? age(env.eventTime, runAt) : null,
+    }]
   })
 }
 
@@ -205,19 +192,12 @@ function safeRaw(key: string) {
   try { return rawStore.getRaw(key) } catch { return null }
 }
 
-// "Snapshot vs current": newer data that happened before the plan but arrived after it.
-function lateness(rawKey: string | null, runAt: string) {
-  const env = rawKey ? safeRaw(rawKey) : null
-  if (!env || !(env.eventTime <= runAt && env.receivedTime > runAt)) return null
-  return { happenedAt: env.eventTime, receivedAt: env.receivedTime, lagMin: Math.max(1, Math.round((Date.parse(env.receivedTime) - Date.parse(env.eventTime)) / 60_000)) }
-}
-
 // "Input right = re-run the same model version on the saved snapshot."
 export function rerunEngine(loadId: string): RerunResult {
   const run = latestRun()
   if (!run) throw new Error('No plan to re-run')
   const snap = rawStore.getSnapshot(run.id)
-  const before = db.one('SELECT * FROM recommendations WHERE run_id = ? AND load_id = ?', run.id, loadId)
+  const { rec: before } = loadInRun(run.id, loadId)
   const again = engine.recommend(snap).find((r) => r.loadId === loadId)
   const result: RerunResult = {
     sameModel: engine.MODEL_VERSION === run.model_version,

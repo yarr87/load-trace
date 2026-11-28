@@ -66,7 +66,6 @@ export interface TruckOption {
 export interface PipelineState {
   dataset: string | null // id of the loaded data set
   load: { at: string; total: number; bySource: Record<string, number> } | null
-  queued: number // records waiting in the queue
   process: { at: string; accepted: number; quarantined: number; trucks: number; drivers: number; loads: number } | null
 }
 
@@ -95,7 +94,6 @@ export interface DatasetInfo {
   description: string
   tryThis: string
   expect: string[]
-  counts: { trucks: number; drivers: number; loads: number; pings: number; total: number }
 }
 
 // One row of the Incoming records tab: a raw record and what the normalizer did with it.
@@ -105,7 +103,6 @@ export interface RecordRow {
   kind: string
   partnerRef: string
   eventTime: string
-  receivedTime: string
   status: 'queued' | 'ok' | 'ignored' | 'quarantined'
   result: string
 }
@@ -119,14 +116,8 @@ export interface Fact {
   link: string | null // the raw record that set it
   ageMin: number | null // how old it was when the plan was made
   stale: boolean
-  // Current data, if it's different from what the engine saw.
-  now: {
-    value: string
-    link: string | null
-    ageMin: number | null
-    // Set when that newer data happened before the plan but arrived after it.
-    late: { happenedAt: string; receivedAt: string; lagMin: number } | null
-  } | null
+  // Current data, if it's different from what the engine saw ("in the snapshot vs now").
+  now: { value: string; link: string | null; ageMin: number | null } | null
 }
 
 // The load, the engine's truck, or the planner's pick.

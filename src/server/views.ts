@@ -2,14 +2,13 @@
 import * as db from './infra/db'
 import * as rawStore from './infra/rawStore'
 import { truckLabel } from './pipeline/trace'
-import { STALE_AFTER_MIN, type Health } from './pipeline/run'
-import * as queue from './infra/queue'
+import { STALE_AFTER_MIN, type Health } from './pipeline/plan'
 import { readDataset } from './datasets'
+import { latestRun, loadInRun } from './lookups'
+import { fmtAge, minutesBetween } from '../shared/time'
 import type { DatasetInfo, PipelineState, PlanRow, Problem, RecordRow, RunView } from '../shared/types'
 
-const latestRun = () => db.one('SELECT * FROM runs ORDER BY created_at DESC LIMIT 1')
 const lane = (l: any) => `${l.origin_city} → ${l.dest_city}`
-const ageMin = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 60_000)
 
 // Index into STEPS for the progress bar.
 const STEP_INDEX: Record<string, number> = { received: 0, normalized: 1, in_run: 2, recommended: 3, decided: 4, sent: 5 }
@@ -19,7 +18,6 @@ function getPipelineState(): PipelineState {
   return {
     dataset: s?.dataset ?? null,
     load: s ? { at: s.loaded_at, ...JSON.parse(s.load_json) } : null,
-    queued: queue.size(),
     process: s?.processed_at ? { at: s.processed_at, ...JSON.parse(s.process_json) } : null,
   }
 }
@@ -29,14 +27,9 @@ export function getRunView(): RunView {
   const run = latestRun()
   const noSends = { confirmed: 0, overridden: 0, waiting: 0, notReadBack: 0 }
 
-  // Trucks that were stale when the plan was made (from the run's data health).
-  const staleTrucks: Health['staleTrucks'] = run ? JSON.parse(run.health_json).staleTrucks : []
-
   // Every load we know about, and how far it has got, from the moment it's created.
   const rows: PlanRow[] = db.all('SELECT * FROM loads ORDER BY id').map((load) => {
-    const rec = run && db.one('SELECT * FROM recommendations WHERE run_id = ? AND load_id = ?', run.id, load.id)
-    const dec = run && db.one('SELECT * FROM decisions WHERE run_id = ? AND load_id = ?', run.id, load.id)
-    const send = run && db.one('SELECT * FROM sends WHERE run_id = ? AND load_id = ?', run.id, load.id)
+    const { rec, dec, send } = run ? loadInRun(run.id, load.id) : { rec: null, dec: null, send: null }
     const warn = db.one("SELECT step FROM trace WHERE load_id = ? AND status = 'warn' AND step IN ('recommended', 'decided') ORDER BY id", load.id)
     return {
       loadId: load.id,
@@ -65,7 +58,7 @@ export function getRunView(): RunView {
     id: t.id,
     label: truckLabel(t.id),
     equipment: t.equipment,
-    positionAgeMin: t.position_at ? ageMin(t.position_at, now) : null,
+    positionAgeMin: t.position_at ? minutesBetween(t.position_at, now) : null,
     onLoad: onLoad(t.id),
   }))
 
@@ -75,11 +68,12 @@ export function getRunView(): RunView {
     else sends[s.result as 'confirmed' | 'overridden' | 'waiting']++
   }
 
+  const health: Health = JSON.parse(run.health_json)
   return {
     pipeline,
     run: {
       id: run.id, dataset: run.dataset, modelVersion: run.model_version, createdAt: run.created_at, status: run.status,
-      staleTrucks: staleTrucks.map((t) => `${truckLabel(t.truckId)} (${t.ageMin === null ? 'no position' : `${Math.floor(t.ageMin / 60)}h ${t.ageMin % 60}m old`})`),
+      staleTrucks: health.staleTrucks.map((t) => `${truckLabel(t.truckId)} (${fmtAge(t.ageMin)} old)`),
     },
     rows,
     problems: getProblems(run),
@@ -90,15 +84,7 @@ export function getRunView(): RunView {
 
 export function getDatasetInfo(id: string): DatasetInfo {
   const d = readDataset(id)
-  const n = (kind: string) => d.records.filter((r) => r.kind === kind).length
-  return {
-    id: d.id,
-    name: d.name,
-    description: d.description,
-    tryThis: d.tryThis,
-    expect: d.expect,
-    counts: { trucks: n('truck'), drivers: n('driver'), loads: n('load') + n('tender'), pings: n('ping'), total: d.records.length },
-  }
+  return { id: d.id, name: d.name, description: d.description, tryThis: d.tryThis, expect: d.expect }
 }
 
 function progress(run: any, rec: any, dec: any, send: any, load: any): Omit<PlanRow['progress'], 'warnAt'> {
@@ -107,7 +93,8 @@ function progress(run: any, rec: any, dec: any, send: any, load: any): Omit<Plan
   if (!rec?.truck_id) return { reached: 3, end: 'fail', label: 'no truck recommended' }
   if (!dec) return { reached: 3, end: 'current', label: 'waiting for planner' }
   if (dec.action === 'rejected') return { reached: 4, end: 'ok', label: 'rejected by planner, not sent' }
-  if (!send || send.result === 'sent') return { reached: 5, end: 'current', label: 'sent, not read back yet' }
+  if (!send) return { reached: 4, end: 'fail', label: 'decided, not sent' }
+  if (send.result === 'sent') return { reached: 5, end: 'current', label: 'sent, not read back yet' }
   if (send.result === 'waiting') return { reached: 5, end: 'waiting', label: 'sent, nothing in TMS yet' }
   if (send.result === 'confirmed') return { reached: 6, end: 'ok', label: 'confirmed in TMS' }
   return { reached: 6, end: 'overridden', label: `changed in TMS by someone else → ${truckLabel(load.tms_assigned_truck_id)}` }
@@ -144,7 +131,7 @@ function getProblems(run: any | null): Problem[] {
       title: `Stale position: truck ${truckLabel(t.truckId)}`,
       detail: t.ageMin === null
         ? 'No position at run time.'
-        : `Last good position was ${Math.floor(t.ageMin / 60)}h ${t.ageMin % 60}m old at run time (limit ${STALE_AFTER_MIN / 60}h).`,
+        : `Last good position was ${fmtAge(t.ageMin)} old at run time (limit ${fmtAge(STALE_AFTER_MIN)}).`,
       loadIds: loadsUsingTruck(run.id, t.truckId),
       link: `snapshot:${run.id}`,
     })
@@ -179,21 +166,17 @@ export function getRecords(): RecordRow[] {
       partnerRef: p.truckRef && env.kind === 'truck' ? p.truckRef
         : p.driverRef ? `${p.driverRef} ${p.name}` : p.loadRef ?? p.tenderId ?? p.deviceId ?? '',
       eventTime: env.eventTime,
-      receivedTime: env.receivedTime,
       status: log?.status ?? 'queued',
       result: log?.result ?? 'waiting in the queue',
     }
   })
 }
 
-// Open a link: a raw record, a snapshot, a database row, or a whole data set file.
-const ROW_TABLES: Record<string, string> = {
-  loads: 'id', trucks: 'id', drivers: 'id', quarantine: 'id', recommendations: 'load_id', decisions: 'load_id', sends: 'load_id',
-}
+// Open a trace link: a raw record, a snapshot, or a database row.
+const ROW_TABLES: Record<string, string> = { loads: 'id', recommendations: 'load_id', decisions: 'load_id', sends: 'load_id' }
 
 export function getRecord(link: string): unknown {
   const [type, ref] = [link.slice(0, link.indexOf(':')), link.slice(link.indexOf(':') + 1)]
-  if (type === 'dataset') return readDataset(ref)
   if (type === 'raw') return rawStore.getRaw(ref)
   if (type === 'snapshot') return rawStore.getSnapshot(ref)
   if (type === 'row') {

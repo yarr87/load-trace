@@ -1,6 +1,6 @@
 {
   "name": "Failure 1: bad GPS record",
-  "description": "Ben's (TR-402) latest GPS ping says 950 mph, so it's quarantined and Ben keeps his position from 4 hours ago in Waco. Ben is really in Dallas.",
+  "description": "Ben's (TR-402) latest GPS ping says 950 mph, a contrived example of bad partner data. It's quarantined, so Ben keeps his position from 4 hours ago in Waco. Ben is really in Dallas.",
   "tryThis": "On L1 (Dallas → Oklahoma City), choose Change ▾ → T2 · Ben.",
   "expect": [
     "Process: 18 accepted, 1 quarantined (Ben's ping, 950 mph).",

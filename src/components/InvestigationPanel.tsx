@@ -19,13 +19,22 @@ interface Props {
 
 export function InvestigationPanel({ loadId, view, onOpenRecord }: Props) {
   const [inv, setInv] = useState<Investigation | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const [rerun, setRerun] = useState<RerunResult | null>(null)
   const [rerunning, setRerunning] = useState(false)
 
+  // Load the investigation. If the selection changes before the answer arrives, ignore the
+  // old answer, so the panel never shows a different load than the one selected.
   useEffect(() => {
+    let current = true
     setRerun(null)
-    if (!loadId) return setInv(null)
-    investigate({ data: { loadId } }).then(setInv)
+    setError(null)
+    if (!loadId) { setInv(null); return }
+    if (inv?.loadId !== loadId) setInv(null)
+    investigate({ data: { loadId } })
+      .then((result) => { if (current) setInv(result) })
+      .catch((e) => { if (current) setError(e instanceof Error ? e.message : String(e)) })
+    return () => { current = false }
   }, [loadId, view])
 
   const link = (l: string | null) => l && (
@@ -44,7 +53,8 @@ export function InvestigationPanel({ loadId, view, onOpenRecord }: Props) {
       </Paper>
     )
   }
-  if (!inv) return <Paper withBorder radius="md" p="lg"><Loader size="sm" /></Paper>
+  if (error) return <Alert color="red" title={`Couldn't load the investigation for ${loadId}`}>{error}</Alert>
+  if (!inv || inv.loadId !== loadId) return <Paper withBorder radius="md" p="lg"><Loader size="sm" /></Paper>
 
   const v = inv.verdict
   return (
@@ -151,14 +161,7 @@ function InputCard({ input: i, link }: { input: InputCheck; link: (l: string | n
                   {f.ageMin === null && f.stale && <Text size="xs" c="orange" fw={700}>missing</Text>}
                 </Group>
                 {f.now && (
-                  <Group gap={6}>
-                    <Text size="xs">Now: {f.now.value}</Text>{link(f.now.link)}
-                    {f.now.late && (
-                      <Text size="xs" c="orange" fw={700}>
-                        happened {fmtTime(f.now.late.happenedAt)}, arrived {fmtTime(f.now.late.receivedAt)}: {f.now.late.lagMin} min late, after the plan
-                      </Text>
-                    )}
-                  </Group>
+                  <Group gap={6}><Text size="xs">Now: {f.now.value}</Text>{link(f.now.link)}</Group>
                 )}
               </Table.Td>
             </Table.Tr>

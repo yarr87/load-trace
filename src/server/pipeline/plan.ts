@@ -6,6 +6,7 @@ import * as db from '../infra/db'
 import * as rawStore from '../infra/rawStore'
 import * as engine from './engine'
 import { addTrace, truckLabel } from './trace'
+import { minutesBetween } from '../../shared/time'
 
 // A truck position older than this at run time counts as stale.
 export const STALE_AFTER_MIN = 120
@@ -61,7 +62,7 @@ function dataHealth(trucks: any[], now: Date): Health {
     .map((t) => ({
       truckId: t.id as string,
       positionAt: t.position_at as string | null,
-      ageMin: t.position_at ? Math.round((now.getTime() - Date.parse(t.position_at)) / 60_000) : null,
+      ageMin: t.position_at ? minutesBetween(t.position_at, now.toISOString()) : null,
     }))
     .filter((t) => t.ageMin === null || t.ageMin > STALE_AFTER_MIN)
   return { openQuarantine: n, staleTrucks }

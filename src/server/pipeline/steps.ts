@@ -5,7 +5,7 @@ import * as rawStore from '../infra/rawStore'
 import * as queue from '../infra/queue'
 import * as connectors from './connectors'
 import * as normalize from './normalize'
-import * as run from './run'
+import * as plan from './plan'
 import { readDataset } from '../datasets'
 
 const state = () => db.one('SELECT * FROM pipeline_state')
@@ -56,5 +56,5 @@ export function makePlan() {
   const s = state()
   if (!s?.processed_at) throw new Error('Process the data first')
   if (db.one('SELECT 1 FROM runs')) throw new Error('Already planned. Press Load to start again.')
-  run.startRun(s.dataset)
+  plan.startRun(s.dataset)
 }

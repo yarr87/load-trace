@@ -63,6 +63,19 @@ export function reset() {
   db().exec(SCHEMA)
 }
 
+// Run fn in one transaction: either all of its database writes happen, or none do.
+export function transaction<T>(fn: () => T): T {
+  db().exec('BEGIN')
+  try {
+    const result = fn()
+    db().exec('COMMIT')
+    return result
+  } catch (e) {
+    db().exec('ROLLBACK')
+    throw e
+  }
+}
+
 // Small helpers so the pipeline reads plainly.
 export const all = <T = any>(sql: string, ...params: any[]) => db().prepare(sql).all(...params) as T[]
 export const one = <T = any>(sql: string, ...params: any[]) => db().prepare(sql).get(...params) as T | undefined
