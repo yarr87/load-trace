@@ -28,7 +28,8 @@ export function ingest(items: FeedItem[], customer: string) {
 const TMS_FILE = 'data/partner-tms.json'
 type TmsAssignments = Record<string, { truckRef: string; updatedAt: string }>
 
-function readTms(): TmsAssignments {
+// What the customer's TMS holds right now (also shown on screen).
+export function readTms(): TmsAssignments {
   return fs.existsSync(TMS_FILE) ? JSON.parse(fs.readFileSync(TMS_FILE, 'utf8')) : {}
 }
 

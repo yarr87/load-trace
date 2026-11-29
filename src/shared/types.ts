@@ -66,6 +66,10 @@ export interface TruckOption {
 export interface PipelineState {
   dataset: string | null // id of the loaded data set
   load: { at: string; total: number; bySource: Record<string, number> } | null
+  // What's in each store right now, for the pipeline strip.
+  rawFiles: number // files in the raw store ("S3")
+  queued: number // keys waiting in the queue ("SQS")
+  db: { trucks: number; drivers: number; loads: number; quarantined: number }
   process: { at: string; accepted: number; quarantined: number; trucks: number; drivers: number; loads: number } | null
 }
 
@@ -94,6 +98,7 @@ export interface DatasetInfo {
   description: string
   tryThis: string
   expect: string[]
+  recordCount: number // partner records in the data set file
 }
 
 // One row of the Incoming records tab: a raw record and what the normalizer did with it.

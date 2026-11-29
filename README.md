@@ -29,13 +29,13 @@ Each data set shows a "Try this" line in the top bar with its own steps.
 
 ## How it works
 
-Pick a data set, then press the steps in order:
+Pick a data set, then press the steps in order. The strip at the top of the screen shows the stores the data passes through (Partner systems → Raw store + queue → Database → Snapshot → Customer TMS) and what's in each one right now. Each store has the button that fills it, the store the data reached last is marked "you are here", and clicking a store opens what it holds.
 
-1. **Load:** connectors read the data set's partner records (TMS, ELD, EDI), save each one raw, tagged with customer, source, event time and received time, and put it on the queue.
-2. **Process:** the normalizer checks each record, matches partner IDs to ours and updates current state if the record is newer, or quarantines it (can't read, can't match, impossible value). Each update remembers which raw record caused it.
-3. **Plan:** snapshot current state, record data health (open quarantine, stale trucks), call a stand-in engine, check hard rules.
-4. The planner accepts, changes or rejects each load. Accepted and changed loads are written to a fake TMS.
-5. **Read back from TMS:** reads the TMS and marks each sent load confirmed, overridden or waiting.
+1. **Load:** connectors read the data set's partner records (TMS, ELD, EDI) and save each one raw to `data/raw/<source>/NNN-kind.json` ("S3"), tagged with customer, source, event time and received time. Each file's key goes on the queue ("SQS").
+2. **Process:** the normalizer takes each key off the queue and reads the raw file. It checks the record, matches partner IDs to ours, and if the record is newer, updates current state in the database (`trucks`, `drivers`, `loads`), noting which raw file set each value. Otherwise it quarantines the record (can't read, can't match, impossible value).
+3. **Plan:** copies current state to `data/snapshots/<run>.json`. This snapshot is the engine's input, kept so the same input can be re-run later. Then it records data health (open quarantine, stale trucks), runs the stand-in engine, checks hard rules, and saves one recommendation per load in the database.
+4. The planner accepts, changes or rejects each load. The decision is saved in the database. Accepted and changed loads are written to the customer's TMS, faked as `data/partner-tms.json`.
+5. **Read back:** reads that TMS file again, the way a connector polls the TMS. The assignments go through the same path (saved raw, queued, normalized), then each sent load is compared with what we sent: ours is there (confirmed), a different truck is there (overridden; we never overwrite it), or nothing yet (waiting).
 
 Every step writes an event to that load's trace, with a link to the raw record or database row it refers to. "Where each load is" shows every load's furthest step, with a marker where it went wrong. "Incoming records" shows every raw record and what happened to it. Click any `raw:` or `row:` link to see the record itself.
 
@@ -61,7 +61,7 @@ src/server/lookups.ts           shared queries (latest plan; recommendation, dec
 src/server/infra/               stand-ins for S3 (rawStore), SQS (queue), Aurora (db)
 src/shared/                     types and time helpers used by server and screen
 src/routes/index.tsx            the one screen
-src/components/                 TopBar, PlanTable, RecordsTable, InvestigationPanel, ProblemsDrawer, RecordModal
+src/components/                 TopBar, PipelineStrip, PlanTable, RecordsTable, InvestigationPanel, ProblemsDrawer, RecordModal
 data/                           generated on Load: raw/, snapshots/, partner-tms.json, app.db
 ```
 
@@ -76,6 +76,8 @@ Where to change things:
 | Sample data or a new failure | copy `sample-data/clean.json`, change a record, update its `description`, `tryThis` and `expect`. It appears in the picker. |
 
 Files in `sample-data/` use times relative to when you press Load (`"now-240m"`, `"now+180m"`), so the demo looks right on any day.
+
+To look inside the database, open `data/app.db` with any SQLite viewer (for example the "SQLite Viewer" extension for VS Code, or DB Browser for SQLite in read-only mode). Refresh the viewer after each step; Load and Reset recreate the tables.
 
 ## The sample data
 
@@ -96,7 +98,7 @@ The two failures end in the two different outcomes of the diagnosis: the input w
 The 950 mph ping is a contrived example standing in for any bad partner data: a GPS glitch, a mislabelled timestamp, or a vendor changing their format. The normalizer catches each kind the same way, and quarantines the record.
 
 - After Process, Incoming records shows Ben's ping `eld/016` as **quarantined: Impossible speed: 950 mph**. Ben keeps his last good position, from `eld/014`: Waco, 4 hours ago. Ben is really in Dallas.
-- After Plan, the top bar says Ben was stale at plan time, and the engine gives L1 (Dallas → Oklahoma City) to Ana, because Ben looks 87 miles away.
+- After Plan, the Snapshot box says "⚠ stale: T2 · Ben", and the engine gives L1 (Dallas → Oklahoma City) to Ana, because Ben looks 87 miles away.
 - On L1, choose **Change ▾ → T2 · Ben**. The investigation shows:
   - Planner's pick Ben: position from `eld/014-ping.json`, **4h old, stale**.
   - **Newer data NOT used:** `eld/016-ping.json`, quarantined for impossible speed.

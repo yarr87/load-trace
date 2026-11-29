@@ -1,6 +1,8 @@
 // Read-only queries that shape data for the screen.
 import * as db from './infra/db'
 import * as rawStore from './infra/rawStore'
+import * as queue from './infra/queue'
+import { readTms } from './pipeline/connectors'
 import { truckLabel } from './pipeline/trace'
 import { STALE_AFTER_MIN, type Health } from './pipeline/plan'
 import { readDataset } from './datasets'
@@ -15,9 +17,18 @@ const STEP_INDEX: Record<string, number> = { received: 0, normalized: 1, in_run:
 
 function getPipelineState(): PipelineState {
   const s = db.one('SELECT * FROM pipeline_state')
+  const count = (sql: string) => db.one(sql)!.n as number
   return {
     dataset: s?.dataset ?? null,
     load: s ? { at: s.loaded_at, ...JSON.parse(s.load_json) } : null,
+    rawFiles: rawStore.listRaw().length,
+    queued: queue.size(),
+    db: {
+      trucks: count('SELECT COUNT(*) AS n FROM trucks'),
+      drivers: count('SELECT COUNT(*) AS n FROM drivers'),
+      loads: count('SELECT COUNT(*) AS n FROM loads'),
+      quarantined: count('SELECT COUNT(*) AS n FROM quarantine WHERE open = 1'),
+    },
     process: s?.processed_at ? { at: s.processed_at, ...JSON.parse(s.process_json) } : null,
   }
 }
@@ -84,7 +95,7 @@ export function getRunView(): RunView {
 
 export function getDatasetInfo(id: string): DatasetInfo {
   const d = readDataset(id)
-  return { id: d.id, name: d.name, description: d.description, tryThis: d.tryThis, expect: d.expect }
+  return { id: d.id, name: d.name, description: d.description, tryThis: d.tryThis, expect: d.expect, recordCount: d.records.length }
 }
 
 function progress(run: any, rec: any, dec: any, send: any, load: any): Omit<PlanRow['progress'], 'warnAt'> {
@@ -172,11 +183,13 @@ export function getRecords(): RecordRow[] {
   })
 }
 
-// Open a trace link: a raw record, a snapshot, or a database row.
+// Open a link: a raw record, a snapshot, a database row, a data set file, or the fake TMS.
 const ROW_TABLES: Record<string, string> = { loads: 'id', recommendations: 'load_id', decisions: 'load_id', sends: 'load_id' }
 
 export function getRecord(link: string): unknown {
   const [type, ref] = [link.slice(0, link.indexOf(':')), link.slice(link.indexOf(':') + 1)]
+  if (type === 'dataset') return readDataset(ref)
+  if (type === 'tms') return readTms()
   if (type === 'raw') return rawStore.getRaw(ref)
   if (type === 'snapshot') return rawStore.getSnapshot(ref)
   if (type === 'row') {

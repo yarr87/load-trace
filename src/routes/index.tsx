@@ -84,6 +84,14 @@ function Home() {
           view={view}
           busy={busy}
           onStep={onStep}
+          onOpenStore={(store) => {
+            // Each store opens what it holds: a tab below, or the file itself.
+            if (store === 'partner') setRecordLink(`dataset:${dataset}`)
+            if (store === 'raw') setTab('records')
+            if (store === 'db') setTab('loads')
+            if (store === 'snapshot' && view.run) setRecordLink(`snapshot:${view.run.id}`)
+            if (store === 'tms') setRecordLink('tms:')
+          }}
           onReset={() => { setSelected(null); act('reset', () => resetAll()) }}
           onOpenProblems={() => setProblemsOpen(true)}
         />
